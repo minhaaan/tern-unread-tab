@@ -17,6 +17,26 @@ nav#tabbar button.kit-tab.working > span.tx > span.nm::before {
 	border-radius: 50%;
 	animation: unread-tab-spin 0.8s linear infinite;
 }
+nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tn-tc {
+	display: none;
+}
+nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > span.nm::before {
+	content: "✓";
+	display: inline-block;
+	width: 15px;
+	height: 15px;
+	margin-right: 5px;
+	border: 0;
+	border-radius: 50%;
+	background: #ff963d;
+	color: #281506;
+	font-size: 12px;
+	font-weight: 800;
+	line-height: 15px;
+	text-align: center;
+	vertical-align: 0;
+	animation: none;
+}
 ]]
 )
 
@@ -36,9 +56,9 @@ local function label(mark: Mark, now: number): string
 	if mark.kind == "failed" then
 		return "✕ 실패"
 	elseif mark.kind == "done" then
-		if minutes == 0 then return "✓ 방금" end
-		if minutes < 60 then return "✓ " .. minutes .. "분 전" end
-		return "✓ " .. math.floor(minutes / 60) .. "시간 전"
+		if minutes == 0 then return "방금 완료" end
+		if minutes < 60 then return minutes .. "분 전 완료" end
+		return math.floor(minutes / 60) .. "시간 전 완료"
 	end
 	local clock = if minutes < 60 then string.format("%d:%02d", minutes, elapsed % 60)
 		else string.format("%d:%02d:%02d", math.floor(minutes / 60), minutes % 60, elapsed % 60)
