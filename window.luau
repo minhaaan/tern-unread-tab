@@ -20,6 +20,14 @@ nav#tabbar button.kit-tab.working > span.tx > span.nm::before {
 nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tn-tc {
 	display: none;
 }
+nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > span.nm {
+	position: relative;
+	width: fit-content;
+	align-self: flex-start;
+	max-width: 100%;
+	box-sizing: border-box;
+	padding-right: 15px;
+}
 nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > span.nm::before {
 	content: "✓";
 	display: inline-block;
@@ -27,15 +35,23 @@ nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > spa
 	height: 15px;
 	margin-right: 5px;
 	border: 0;
-	border-radius: 50%;
-	background: #ff963d;
-	color: #281506;
-	font-size: 12px;
+	color: #27c581;
+	font-size: 16px;
 	font-weight: 800;
 	line-height: 15px;
-	text-align: center;
-	vertical-align: 0;
+	vertical-align: -1px;
 	animation: none;
+}
+nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > span.nm::after {
+	content: "";
+	position: absolute;
+	right: 0;
+	top: 50%;
+	transform: translateY(-50%);
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: #ff9135;
 }
 ]]
 )
