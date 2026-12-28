@@ -1,11 +1,4 @@
 --!strict
--- 에이전트가 일하는 탭은 이름 앞에 도는 링, 입력을 기다리는 탭은 "?"를 붙인다.
--- 안 보던 탭에서 턴이 끝나면 주황, 입력을 기다리면 빨강으로 칠하고, 그 탭을 열면 원래 색으로 되돌린다.
--- 칠하기 전 색은 tern.kv에 "tab:<id>" → 색 이름(없으면 "")으로 둔다. 재시작·리로드 뒤에도 되돌릴 수 있게.
-
-local UNREAD: TabColor = "orange"
-local WAITING: TabColor = "red"
-
 -- Tern은 에이전트가 일하는 탭 버튼에 `.working`을 단다. 이름(.nm)은 글자색이 투명(효과용)이라 링 색을 따로 준다.
 tern.css(
 	"spinner",
@@ -27,110 +20,207 @@ nav#tabbar button.kit-tab.working > span.tx > span.nm::before {
 ]]
 )
 
-local waiting: { [number]: boolean } = {}
-local waiting_tabs: { [number]: boolean } = {}
+type Mark = { kind: string, since: number, seen: boolean }
+local priority: { [string]: number } = { waiting_input = 4, failed = 3, done = 2, working = 1 }
+local colors: { [string]: TabColor } = { waiting_input = "red", failed = "pink", done = "orange" }
+local marks: { [number]: Mark } = {}
+local labels: { [number]: string } = {}
+local painted: { [number]: TabColor } = {}
+local tick: TimerHandle? = nil
+local reading: TimerHandle? = nil
+local readingTab: number? = nil
 
-local function key(tab: number): string
-	return "tab:" .. tostring(tab)
-end
-
-local function color_of(cx: WindowCx, tab: number): TabColor?
-	for _, t in cx.session:tabs() do
-		if t.id == tab then
-			return t.color
-		end
+local function label(mark: Mark, now: number): string
+	local elapsed = math.max(0, now - mark.since)
+	local minutes = math.floor(elapsed / 60)
+	if mark.kind == "failed" then
+		return "✕ 실패"
+	elseif mark.kind == "done" then
+		if minutes == 0 then return "✓ 방금" end
+		if minutes < 60 then return "✓ " .. minutes .. "분 전" end
+		return "✓ " .. math.floor(minutes / 60) .. "시간 전"
 	end
-	return nil
-end
-
-local function is_focused_tab(cx: WindowCx, tab: number): boolean
-	local focused = cx.session:focused()
-	return focused ~= nil and cx.session:tab_of(focused) == tab
-end
-
--- 원래 색은 처음 칠할 때만 저장한다. 주황 위에 빨강을 덧칠해도 되돌릴 색은 그대로.
-local function paint(cx: WindowCx, tab: number, color: TabColor)
-	if tern.kv.get(key(tab)) == nil then
-		tern.kv.set(key(tab), color_of(cx, tab) or "")
-	end
-	cx.layout:color_tab(tab, color)
-end
-
-local function recompute(cx: WindowCx)
-	local next: { [number]: boolean } = {}
-	for pane in waiting do
-		local tab = cx.session:tab_of(pane)
-		if tab ~= nil then
-			next[tab] = true
-		end
-	end
-	waiting_tabs = next
-	tern.chrome.refresh()
+	local clock = if minutes < 60 then string.format("%d:%02d", minutes, elapsed % 60)
+		else string.format("%d:%02d:%02d", math.floor(minutes / 60), minutes % 60, elapsed % 60)
+	return if mark.kind == "waiting_input" then "? " .. clock else clock
 end
 
 tern.chrome.tab_title(function(tab: TabInfo): string?
-	if not waiting_tabs[tab.id] then
+	local prefix = labels[tab.id]
+	if not prefix then
 		return nil
 	end
 	local base = if tab.name ~= nil and tab.name ~= "" then tab.name else tab.title
-	if base == "" then
-		base = tab.program
-	end
-	return "? " .. base
+	return prefix .. " · " .. (if base == "" then tab.program else base)
 end)
 
-tern.timer(0, function(cx: WindowCx?)
-	if cx == nil then
+local function save(pane: number, mark: Mark?)
+	marks[pane] = mark
+	tern.kv.set("pane:" .. pane, mark)
+end
+
+-- 색은 첫 알림 전에 한 번만 저장한다. 0.2에서 칠한 탭도 같은 키로 복원한다.
+local function paint(cx: WindowCx, tab: TabInfo, color: TabColor?)
+	local key = "tab:" .. tab.id
+	local original = tern.kv.get(key)
+	if color then
+		if original == nil then
+			tern.kv.set(key, tab.color or "")
+		end
+	elseif original ~= nil then
+		color = if original == "" then nil else original
+		tern.kv.set(key, nil)
+	else
 		return
 	end
-	for _, agent in cx.agents:list() do
-		if agent.state == "waiting_input" then
-			waiting[agent.pane] = true
+	if tab.color ~= color then
+		cx.layout:color_tab(tab.id, color)
+	end
+end
+
+-- 분할 탭은 블록별 상태를 보관하고 가장 급한 상태 하나를 보여준다.
+local function render(cx: WindowCx, initial: boolean?)
+	local best: { [number]: Mark } = {}
+	for pane, mark in marks do
+		local tab = cx.session:tab_of(pane)
+		if tab then
+			local old = best[tab]
+			if not old or (old.seen and not mark.seen)
+				or (mark.seen == old.seen and (priority[mark.kind] > priority[old.kind]
+					or (mark.kind == old.kind and mark.since < old.since))) then
+				best[tab] = mark
+			end
 		end
 	end
-	recompute(cx)
+	local now = os.time()
+	local changed = false
+	local delay = math.huge
+	for _, tab in cx.session:tabs() do
+		local mark = best[tab.id]
+		local text = if mark then label(mark, now) else nil
+		if text ~= labels[tab.id] then
+			labels[tab.id] = text
+			changed = true
+		end
+		if mark then
+			if mark.kind == "working" or mark.kind == "waiting_input" then
+				delay = 1000
+			elseif mark.kind == "done" then
+				local elapsed = math.max(0, now - mark.since)
+				local unit = if elapsed < 3600 then 60 else 3600
+				delay = math.min(delay, (unit - elapsed % unit) * 1000)
+			end
+		end
+		local color = if mark and not mark.seen then colors[mark.kind] else nil
+		if initial or color ~= painted[tab.id] then
+			paint(cx, tab, color)
+			painted[tab.id] = color
+		end
+	end
+	if changed then
+		tern.chrome.refresh()
+	end
+	if tick then
+		tick:cancel()
+		tick = nil
+	end
+	if delay < math.huge then
+		tick = tern.timer(delay, function(ctx: WindowCx?)
+			tick = nil
+			if ctx then
+				render(ctx)
+			end
+		end)
+	end
+end
+
+local function focusedTab(cx: WindowCx): number?
+	local pane = cx.session:focused()
+	return if pane then cx.session:tab_of(pane) else nil
+end
+
+local function focus(cx: WindowCx)
+	local tab = focusedTab(cx)
+	if tab == readingTab then
+		return
+	end
+	if reading then
+		reading:cancel()
+		reading = nil
+	end
+	readingTab = tab
+	if not tab then
+		return
+	end
+	reading = tern.timer(1000, function(ctx: WindowCx?)
+		reading = nil
+		if not ctx or focusedTab(ctx) ~= tab then
+			return
+		end
+		for pane, mark in marks do
+			if not mark.seen and ctx.session:tab_of(pane) == tab then
+				mark.seen = true
+				save(pane, if mark.kind == "waiting_input" then mark else nil)
+			end
+		end
+		render(ctx)
+	end)
+end
+
+local function update(cx: WindowCx, pane: number, kind: string)
+	local prev = marks[pane]
+	-- 완료 이벤트 직후에 오는 idle은 결과를 지우지 않는다.
+	if kind == "idle" and prev and (prev.kind == "done" or prev.kind == "failed") then
+		return
+	end
+	local seen = kind == "working" or (cx.session:tab_of(pane) == focusedTab(cx) and not reading)
+	if not priority[kind] or (seen and (kind == "done" or kind == "failed")) then
+		if not prev then return end
+		save(pane, nil)
+	elseif not prev or prev.kind ~= kind then
+		save(pane, { kind = kind, since = os.time(), seen = seen })
+	end
+	render(cx)
+end
+
+tern.timer(0, function(cx: WindowCx?)
+	if not cx then return end
+	local active = focusedTab(cx)
+	for _, agent in cx.agents:list() do
+		local pane = agent.pane
+		local saved: Mark? = tern.kv.get("pane:" .. pane)
+		local result = saved and (saved.kind == "done" or saved.kind == "failed")
+		if saved and (saved.kind == agent.state or (agent.state == "idle" and result)) then
+			marks[pane] = saved
+		elseif agent.state == "working" or agent.state == "waiting_input" then
+			local seen = agent.state == "working" or cx.session:tab_of(pane) == active
+			save(pane, { kind = agent.state, since = os.time(), seen = seen })
+		elseif saved then
+			save(pane, nil)
+		end
+	end
+	focus(cx)
+	render(cx, true)
 end)
 
 tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
-	local was = waiting[ev.pane] == true
-	local now = ev.new == "waiting_input"
-	if was == now then
-		return
-	end
-	waiting[ev.pane] = if now then true else nil
-	if now then
-		local tab = cx.session:tab_of(ev.pane)
-		if tab ~= nil and not is_focused_tab(cx, tab) then
-			paint(cx, tab, WAITING)
-		end
-	end
-	recompute(cx)
+	update(cx, ev.pane, ev.new)
 end)
 
 tern.on("agent_finished", function(ev: AgentFinishedEvent, cx: WindowCx)
-	if ev.result == "exited" or ev.result == "closed" then
-		if waiting[ev.pane] then
-			waiting[ev.pane] = nil
-			recompute(cx)
-		end
-		return
-	end
-	local tab = cx.session:tab_of(ev.pane)
-	if tab == nil or is_focused_tab(cx, tab) then
-		return
-	end
-	paint(cx, tab, UNREAD)
+	update(cx, ev.pane, ev.result)
 end)
 
-tern.on("focus", function(ev: FocusEvent, cx: WindowCx)
-	local before = tern.kv.get(key(ev.tab))
-	if before == nil then
-		return
-	end
-	tern.kv.set(key(ev.tab), nil)
-	cx.layout:color_tab(ev.tab, if before == "" then nil else before :: TabColor)
+tern.on("focus", function(_ev: FocusEvent, cx: WindowCx)
+	focus(cx)
+end)
+
+tern.on("pane_closed", function(ev: PaneLifecycleEvent, cx: WindowCx)
+	update(cx, ev.pane, "closed")
 end)
 
 tern.on("tab_closed", function(ev: TabEvent, _cx: WindowCx)
-	tern.kv.set(key(ev.tab), nil)
+	labels[ev.tab] = nil
+	painted[ev.tab] = nil
+	tern.kv.set("tab:" .. ev.tab, nil)
 end)
