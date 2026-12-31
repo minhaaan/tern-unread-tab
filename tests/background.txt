@@ -1,0 +1,36 @@
+tabs horizontal
+window-focus off
+alert bell "shell"
+wait 1100
+expect-node ".kit-tab.on:not([data-tc=orange]):not([data-tc=pink])"
+window-focus on
+wait 1100
+new-blocks agent
+agent-command "printf '\\033]133;A\\007ready>\\033]133;B\\007'; read -r line; printf '\\033]7501;state=working\\007started>\\n'; read -r line; printf '\\033]7501;state=done\\007finished>\\n'; read -r line; exit 7"
+tab new
+expect "ready>"
+wait 1200
+key Enter
+expect "started>"
+wait 500
+shot working
+window-focus off
+key Enter
+expect "finished>"
+wait 1500
+expect-node ".kit-tab.on[data-tc=orange]"
+shot done
+window-focus on
+wait 500
+expect-node ".kit-tab.on[data-tc=orange]"
+wait 600
+expect-node ".kit-tab.on:not([data-tc=orange])"
+window-focus off
+key Enter
+exited
+wait 1500
+expect-node ".kit-tab.on[data-tc=pink]"
+shot failed
+window-focus on
+wait 1100
+expect-node ".kit-tab.on:not([data-tc=pink])"

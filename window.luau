@@ -22,7 +22,6 @@ nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tn-tc {
 }
 nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > span.nm {
 	position: relative;
-	width: fit-content;
 	align-self: flex-start;
 	max-width: 100%;
 	box-sizing: border-box;
@@ -175,6 +174,16 @@ local function focusedTab(cx: WindowCx): number?
 	return if pane then cx.session:tab_of(pane) else nil
 end
 
+local function hasAlert(cx: WindowCx, pane: number): boolean
+	local info = cx.session:pane(pane)
+	return info ~= nil and info.alert == true
+end
+
+local function markRead(pane: number, mark: Mark)
+	mark.seen = true
+	save(pane, if mark.kind == "waiting_input" then mark else nil)
+end
+
 local function focus(cx: WindowCx)
 	local tab = focusedTab(cx)
 	if tab == readingTab then
@@ -194,9 +203,8 @@ local function focus(cx: WindowCx)
 			return
 		end
 		for pane, mark in marks do
-			if not mark.seen and ctx.session:tab_of(pane) == tab then
-				mark.seen = true
-				save(pane, if mark.kind == "waiting_input" then mark else nil)
+			if not mark.seen and ctx.session:tab_of(pane) == tab and not hasAlert(ctx, pane) then
+				markRead(pane, mark)
 			end
 		end
 		render(ctx)
@@ -205,11 +213,11 @@ end
 
 local function update(cx: WindowCx, pane: number, kind: string)
 	local prev = marks[pane]
-	-- 완료 이벤트 직후에 오는 idle은 결과를 지우지 않는다.
-	if kind == "idle" and prev and (prev.kind == "done" or prev.kind == "failed") then
+	-- 턴 종료 뒤의 idle·exited가 아직 읽지 않은 결과를 지우면 안 된다.
+	if (kind == "idle" or kind == "exited") and prev and (prev.kind == "done" or prev.kind == "failed") then
 		return
 	end
-	local seen = kind == "working" or (cx.session:tab_of(pane) == focusedTab(cx) and not reading)
+	local seen = kind == "working" or (not reading and cx.session:tab_of(pane) == focusedTab(cx) and not hasAlert(cx, pane))
 	if not priority[kind] or (seen and (kind == "done" or kind == "failed")) then
 		if not prev then return end
 		save(pane, nil)
@@ -226,10 +234,10 @@ tern.timer(0, function(cx: WindowCx?)
 		local pane = agent.pane
 		local saved: Mark? = tern.kv.get("pane:" .. pane)
 		local result = saved and (saved.kind == "done" or saved.kind == "failed")
-		if saved and (saved.kind == agent.state or (agent.state == "idle" and result)) then
+		if saved and (saved.kind == agent.state or (result and (agent.state == "idle" or agent.state == "exited"))) then
 			marks[pane] = saved
 		elseif agent.state == "working" or agent.state == "waiting_input" then
-			local seen = agent.state == "working" or cx.session:tab_of(pane) == active
+			local seen = agent.state == "working" or (cx.session:tab_of(pane) == active and not hasAlert(cx, pane))
 			save(pane, { kind = agent.state, since = os.time(), seen = seen })
 		elseif saved then
 			save(pane, nil)
@@ -249,6 +257,24 @@ end)
 
 tern.on("focus", function(_ev: FocusEvent, cx: WindowCx)
 	focus(cx)
+end)
+
+-- 창 복귀 시 focus 대신 Tern이 1초 후 보내는 읽음 신호를 쓴다.
+tern.on("pane_alert_changed", function(ev: PaneAlertChangedEvent, cx: WindowCx)
+	if ev.alert or reading then return end
+	local mark = marks[ev.pane]
+	if mark and not mark.seen and readingTab and cx.session:tab_of(ev.pane) == readingTab then
+		markRead(ev.pane, mark)
+		render(cx)
+	end
+end)
+
+tern.on("pane_exited", function(ev: PaneExitedEvent, cx: WindowCx)
+	if ev.status == 0 then return end
+	local info = cx.session:pane(ev.pane)
+	if info and info.kind == "agent" then
+		update(cx, ev.pane, "failed")
+	end
 end)
 
 tern.on("pane_closed", function(ev: PaneLifecycleEvent, cx: WindowCx)
