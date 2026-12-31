@@ -2,7 +2,7 @@ tabs horizontal
 window-focus off
 alert bell "shell"
 wait 1100
-expect-node ".kit-tab.on:not([data-tc=orange]):not([data-tc=pink])"
+expect-node ".kit-tab.on:not([title*=완료]):not([title*=실패]):not([data-tc])"
 window-focus on
 wait 1100
 new-blocks agent
@@ -18,19 +18,21 @@ window-focus off
 key Enter
 expect "finished>"
 wait 1500
-expect-node ".kit-tab.on[data-tc=orange]"
+expect-node ".kit-tab.on[title*=완료]:not([data-tc])"
 shot done
 window-focus on
 wait 500
-expect-node ".kit-tab.on[data-tc=orange]"
+expect-node ".kit-tab.on[title*=완료]:not([data-tc])"
 wait 600
-expect-node ".kit-tab.on:not([data-tc=orange])"
+expect-node ".kit-tab.on:not([title*=완료]):not([data-tc])"
+shot read
 window-focus off
 key Enter
 exited
 wait 1500
-expect-node ".kit-tab.on[data-tc=pink]"
+expect-node ".kit-tab.on[title*=실패]:not([data-tc])"
 shot failed
 window-focus on
 wait 1100
-expect-node ".kit-tab.on:not([data-tc=pink])"
+expect-node ".kit-tab.on:not([title*=실패]):not([data-tc])"
+shot failed-read

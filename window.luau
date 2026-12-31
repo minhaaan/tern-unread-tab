@@ -1,10 +1,11 @@
 --!strict
 -- Tern은 에이전트가 일하는 탭 버튼에 `.working`을 단다. 이름(.nm)은 글자색이 투명(효과용)이라 링 색을 따로 준다.
-tern.css(
-	"spinner",
-	[[
+-- 미확인 제목에만 보이지 않는 구분자를 붙인다. 탭 고유 색과 사용자가 쓴 제목은 건드리지 않는다.
+local unread = "\u{2063}"
+local sheet = [[
 @keyframes unread-tab-spin { to { transform: rotate(360deg); } }
-nav#tabbar button.kit-tab.working > span.tx > span.nm::before {
+nav#tabbar button.kit-tab.working > span.tx > span.nm::before,
+aside#sidebar nav.tn-vt button.nav-row.working > span.vtx > span.lbl::before {
 	content: "";
 	display: inline-block;
 	box-sizing: border-box;
@@ -17,17 +18,23 @@ nav#tabbar button.kit-tab.working > span.tx > span.nm::before {
 	border-radius: 50%;
 	animation: unread-tab-spin 0.8s linear infinite;
 }
-nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tn-tc {
+nav#tabbar button.kit-tab[title*="완료UNREAD"] > span.tn-tab-icon *::before,
+nav#tabbar button.kit-tab[title*="완료UNREAD"] > span.tn-tab-icon *::after,
+aside#sidebar nav.tn-vt button.nav-row[title*="완료UNREAD"] > span.tn-tab-icon *::before,
+aside#sidebar nav.tn-vt button.nav-row[title*="완료UNREAD"] > span.tn-tab-icon *::after {
+	content: none;
 	display: none;
 }
-nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > span.nm {
+nav#tabbar button.kit-tab[title*="UNREAD"] > span.tx > span.nm,
+aside#sidebar nav.tn-vt button.nav-row[title*="UNREAD"] > span.vtx > span.lbl {
 	position: relative;
 	align-self: flex-start;
 	max-width: 100%;
 	box-sizing: border-box;
 	padding-right: 15px;
 }
-nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > span.nm::before {
+nav#tabbar button.kit-tab[title*="완료UNREAD"] > span.tx > span.nm::before,
+aside#sidebar nav.tn-vt button.nav-row[title*="완료UNREAD"] > span.vtx > span.lbl::before {
 	content: "✓";
 	display: inline-block;
 	width: 15px;
@@ -41,7 +48,8 @@ nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > spa
 	vertical-align: -1px;
 	animation: none;
 }
-nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > span.nm::after {
+nav#tabbar button.kit-tab[title*="UNREAD"] > span.tx > span.nm::after,
+aside#sidebar nav.tn-vt button.nav-row[title*="UNREAD"] > span.vtx > span.lbl::after {
 	content: "";
 	position: absolute;
 	right: 0;
@@ -50,17 +58,34 @@ nav#tabbar button.kit-tab[data-tc="orange"][title*="완료 · "] > span.tx > spa
 	width: 9px;
 	height: 9px;
 	border-radius: 50%;
+	background: #ff4949;
+}
+nav#tabbar button.kit-tab[title*="완료UNREAD"] > span.tx > span.nm::after,
+aside#sidebar nav.tn-vt button.nav-row[title*="완료UNREAD"] > span.vtx > span.lbl::after {
 	background: #ff9135;
 }
+nav#tabbar button.kit-tab[title*="실패UNREAD"] > span.tx > span.nm::after,
+aside#sidebar nav.tn-vt button.nav-row[title*="실패UNREAD"] > span.vtx > span.lbl::after {
+	background: #fa75ba;
+}
 ]]
-)
+tern.css("spinner", (sheet:gsub("UNREAD", unread)))
+
+-- Tern 1.0.8의 별도 사이드바는 chrome.refresh 뒤에도 선택 행의 이전 title을 캐시한다.
+-- 다음 행 갱신까지도 실제 읽음 상태를 따르도록 선택 행의 배지를 별도로 끈다.
+local readStyle = [[
+aside#sidebar nav.tn-vt button.nav-row.on[title*="UNREAD"] > span.vtx > span.lbl::after,
+aside#sidebar nav.tn-vt button.nav-row.on[title*="완료UNREAD"] > span.vtx > span.lbl::before {
+	content: none;
+	display: none;
+}
+]]
+local activeUnread: boolean? = nil
 
 type Mark = { kind: string, since: number, seen: boolean }
 local priority: { [string]: number } = { waiting_input = 4, failed = 3, done = 2, working = 1 }
-local colors: { [string]: TabColor } = { waiting_input = "red", failed = "pink", done = "orange" }
 local marks: { [number]: Mark } = {}
 local labels: { [number]: string } = {}
-local painted: { [number]: TabColor } = {}
 local tick: TimerHandle? = nil
 local reading: TimerHandle? = nil
 local readingTab: number? = nil
@@ -94,27 +119,8 @@ local function save(pane: number, mark: Mark?)
 	tern.kv.set("pane:" .. pane, mark)
 end
 
--- 색은 첫 알림 전에 한 번만 저장한다. 0.2에서 칠한 탭도 같은 키로 복원한다.
-local function paint(cx: WindowCx, tab: TabInfo, color: TabColor?)
-	local key = "tab:" .. tab.id
-	local original = tern.kv.get(key)
-	if color then
-		if original == nil then
-			tern.kv.set(key, tab.color or "")
-		end
-	elseif original ~= nil then
-		color = if original == "" then nil else original
-		tern.kv.set(key, nil)
-	else
-		return
-	end
-	if tab.color ~= color then
-		cx.layout:color_tab(tab.id, color)
-	end
-end
-
 -- 분할 탭은 블록별 상태를 보관하고 가장 급한 상태 하나를 보여준다.
-local function render(cx: WindowCx, initial: boolean?)
+local function render(cx: WindowCx)
 	local best: { [number]: Mark } = {}
 	for pane, mark in marks do
 		local tab = cx.session:tab_of(pane)
@@ -127,12 +133,18 @@ local function render(cx: WindowCx, initial: boolean?)
 			end
 		end
 	end
+	local active = if readingTab then best[readingTab] else nil
+	local pending = active ~= nil and not active.seen
+	if pending ~= activeUnread then
+		activeUnread = pending
+		tern.css("read", if pending then "" else (readStyle:gsub("UNREAD", unread)))
+	end
 	local now = os.time()
 	local changed = false
 	local delay = math.huge
 	for _, tab in cx.session:tabs() do
 		local mark = best[tab.id]
-		local text = if mark then label(mark, now) else nil
+		local text = if mark then label(mark, now) .. (if mark.seen then "" else unread) else nil
 		if text ~= labels[tab.id] then
 			labels[tab.id] = text
 			changed = true
@@ -145,11 +157,6 @@ local function render(cx: WindowCx, initial: boolean?)
 				local unit = if elapsed < 3600 then 60 else 3600
 				delay = math.min(delay, (unit - elapsed % unit) * 1000)
 			end
-		end
-		local color = if mark and not mark.seen then colors[mark.kind] else nil
-		if initial or color ~= painted[tab.id] then
-			paint(cx, tab, color)
-			painted[tab.id] = color
 		end
 	end
 	if changed then
@@ -197,6 +204,9 @@ local function focus(cx: WindowCx)
 	if not tab then
 		return
 	end
+	if labels[tab] then
+		render(cx)
+	end
 	reading = tern.timer(1000, function(ctx: WindowCx?)
 		reading = nil
 		if not ctx or focusedTab(ctx) ~= tab then
@@ -243,8 +253,19 @@ tern.timer(0, function(cx: WindowCx?)
 			save(pane, nil)
 		end
 	end
+	-- 0.4.0까지 알림에 쓰던 실제 탭 색은 저장된 원래 색으로 한 번만 되돌린다.
+	for _, tab in cx.session:tabs() do
+		local key = "tab:" .. tab.id
+		local original = tern.kv.get(key)
+		if original ~= nil then
+			if tab.color == "orange" or tab.color == "red" or tab.color == "pink" then
+				cx.layout:color_tab(tab.id, if original == "" then nil else original)
+			end
+			tern.kv.set(key, nil)
+		end
+	end
 	focus(cx)
-	render(cx, true)
+	render(cx)
 end)
 
 tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
@@ -283,6 +304,4 @@ end)
 
 tern.on("tab_closed", function(ev: TabEvent, _cx: WindowCx)
 	labels[ev.tab] = nil
-	painted[ev.tab] = nil
-	tern.kv.set("tab:" .. ev.tab, nil)
 end)
